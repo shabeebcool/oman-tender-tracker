@@ -38,13 +38,21 @@ TENDER_REF_PATTERN = re.compile(
 )
 SEEN_FILE = "seen_tenders.json"
 
+CHALLENGE_MARKERS = (
+    "captcha",
+    "challenge-platform",
+    "cf-browser-verification",
+    "access denied",
+    "security check",
+    "enable javascript",
+)
+
 
 def load_seen():
     if not os.path.exists(SEEN_FILE):
         return {k: [] for k in SOURCES}
     with open(SEEN_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
-    # Backward-compatible with the old [] format
     if isinstance(data, list):
         migrated = {k: [] for k in SOURCES}
         migrated["Floated Tenders"] = list(dict.fromkeys(data))
@@ -59,15 +67,28 @@ def save_seen(data):
         json.dump(data, f, indent=2)
 
 
-def fetch_section_matches(url):
-    headers = {"User-Agent": "Mozilla/5.0"}
+def fetch_section_matches(section, url):
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+    }
     resp = requests.get(url, headers=headers, timeout=30)
+    status = resp.status_code
     resp.raise_for_status()
 
+    body_low = resp.text.lower()
+    blocked = any(marker in body_low for marker in CHALLENGE_MARKERS)
+
     soup = BeautifulSoup(resp.text, "html.parser")
+    all_rows = soup.find_all("tr")
     matches = []
 
-    for row in soup.find_all("tr"):
+    for row in all_rows:
         if row.find(["select", "option", "optgroup", "table"]):
             continue
 
@@ -91,16 +112,17 @@ def fetch_section_matches(url):
     deduped = {}
     for item in matches:
         deduped.setdefault(item["ref"], item)
-    return list(deduped.values())
+    result = list(deduped.values())
+
+    print(
+        f"[{section}] HTTP={status} tr_count={len(all_rows)} "
+        f"matches={len(result)} possible_block={blocked}"
+    )
+    return result
 
 
 def build_subject():
-    short_labels = [
-        "landscaping", "gardening", "playgrounds", "excavation",
-        "backfilling", "leveling", "compacting", "turf", "irrigation",
-        "mowing", "pruning", "trees", "Sur", "Sharqiyah",
-    ]
-    return "Oman Tenders | " + ", ".join(short_labels)
+    return "Oman Tenders | landscaping, playgrounds, earthworks, irrigation, Sur, Sharqiyah"
 
 
 def build_plain_text(sections_new):
@@ -166,9 +188,9 @@ def main():
 
     for section, url in SOURCES.items():
         try:
-            found = fetch_section_matches(url)
+            found = fetch_section_matches(section, url)
         except Exception as exc:
-            print(f"Warning: failed fetching {section}: {exc}")
+            print(f"[{section}] FAILED: {exc}")
             found = []
 
         seen_set = set(seen.get(section, []))
@@ -182,7 +204,6 @@ def main():
             changed = True
 
     send_email(sections_new)
-
     if changed:
         save_seen(seen)
 
