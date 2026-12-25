@@ -1,5 +1,4 @@
 import html
-import json
 import os
 import re
 import smtplib
@@ -15,28 +14,9 @@ SOURCES = {
     "Sub Contract Tenders": "https://etendering.tenderboard.gov.om/product/publicDash?viewFlag=SubContractTenders&statusFlag=NewTenders",
 }
 
-KEYWORDS = [
-    "landscap",
-    "garden",
-    "playground",
-    "excavat",
-    "backfill",
-    "level",
-    "compact",
-    "turf",
-    "irrigat",
-    "mow",
-    "prun",
-    "horticultur",
-    "tree",
-    "sur",
-    "sharqiyah",
-]
-
 TENDER_REF_PATTERN = re.compile(
     r"\b\d+/\d{4}/[A-Z0-9]+(?:/[A-Z0-9]+)*(?:-[A-Z0-9]+)*\b"
 )
-SEEN_FILE = "seen_tenders.json"
 
 CHALLENGE_MARKERS = (
     "captcha",
@@ -48,26 +28,7 @@ CHALLENGE_MARKERS = (
 )
 
 
-def load_seen():
-    if not os.path.exists(SEEN_FILE):
-        return {k: [] for k in SOURCES}
-    with open(SEEN_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, list):
-        migrated = {k: [] for k in SOURCES}
-        migrated["Floated Tenders"] = list(dict.fromkeys(data))
-        return migrated
-    for k in SOURCES:
-        data.setdefault(k, [])
-    return data
-
-
-def save_seen(data):
-    with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-
-
-def fetch_section_matches(section, url):
+def fetch_section_refs(section, url):
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -81,12 +42,12 @@ def fetch_section_matches(section, url):
     status = resp.status_code
     resp.raise_for_status()
 
-    body_low = resp.text.lower()
-    blocked = any(marker in body_low for marker in CHALLENGE_MARKERS)
-
     soup = BeautifulSoup(resp.text, "html.parser")
+    title = soup.title.string.strip() if soup.title and soup.title.string else "(no title)"
+    blocked = any(m in resp.text.lower() for m in CHALLENGE_MARKERS)
+
     all_rows = soup.find_all("tr")
-    matches = []
+    refs = []
 
     for row in all_rows:
         if row.find(["select", "option", "optgroup", "table"]):
@@ -96,67 +57,44 @@ def fetch_section_matches(section, url):
         if not text or "select ministry" in text.lower():
             continue
 
-        refs = TENDER_REF_PATTERN.findall(text)
-        if not refs:
-            continue
+        refs.extend(TENDER_REF_PATTERN.findall(text))
 
-        low = text.lower()
-        matched_kws = [k for k in KEYWORDS if k in low]
-        if matched_kws:
-            for ref in refs:
-                matches.append({
-                    "ref": ref,
-                    "keywords": ", ".join(sorted(set(matched_kws))),
-                })
-
-    deduped = {}
-    for item in matches:
-        deduped.setdefault(item["ref"], item)
-    result = list(deduped.values())
-
+    deduped = list(dict.fromkeys(refs))
     print(
-        f"[{section}] HTTP={status} tr_count={len(all_rows)} "
-        f"matches={len(result)} possible_block={blocked}"
+        f"[{section}] HTTP={status} title={title!r} "
+        f"tr_count={len(all_rows)} refs={len(deduped)} possible_block={blocked}"
     )
-    return result
+    return deduped
 
 
-def build_subject():
-    return "Oman Tenders | landscaping, playgrounds, earthworks, irrigation, Sur, Sharqiyah"
-
-
-def build_plain_text(sections_new):
+def build_plain_text(sections):
     lines = []
-    for section, items in sections_new.items():
+    for section, refs in sections.items():
         lines.append(f"=== {section} ===")
-        if items:
-            for row in items:
-                lines.append(f"- {row['ref']} ({row['keywords']})")
+        if refs:
+            lines.extend(f"- {r}" for r in refs)
         else:
             lines.append("no matching tenders today")
         lines.append("")
     return "\n".join(lines).strip()
 
 
-def build_html(sections_new):
+def build_html(sections):
     blocks = [
         "<html><body style='font-family:Arial,sans-serif;color:#222;'>",
-        "<h2>Daily Oman Tender Tracker</h2>",
+        "<h2>One-Run Tender Ref Diagnostic (No Keyword Filter)</h2>",
     ]
-    for section, items in sections_new.items():
+    for section, refs in sections.items():
         blocks.append(f"<h3 style='margin-top:20px;'>{html.escape(section)}</h3>")
-        if items:
+        if refs:
             blocks.append(
                 "<table border='1' cellpadding='6' cellspacing='0' "
-                "style='border-collapse:collapse;width:100%;max-width:720px;'>"
+                "style='border-collapse:collapse;width:100%;max-width:600px;'>"
                 "<tr style='background:#f2f4f7;text-align:left;'>"
-                "<th>Tender Reference</th><th>Matched Keywords</th></tr>"
+                "<th>Tender Reference</th></tr>"
             )
-            for row in items:
-                blocks.append(
-                    f"<tr><td>{html.escape(row['ref'])}</td>"
-                    f"<td>{html.escape(row['keywords'])}</td></tr>"
-                )
+            for ref in refs:
+                blocks.append(f"<tr><td>{html.escape(ref)}</td></tr>")
             blocks.append("</table>")
         else:
             blocks.append("<p><em>no matching tenders today</em></p>")
@@ -164,17 +102,17 @@ def build_html(sections_new):
     return "".join(blocks)
 
 
-def send_email(sections_new):
+def send_email(sections):
     gmail_user = os.environ["GMAIL_USER"]
     app_password = os.environ["GMAIL_APP_PASSWORD"]
     to_email = os.environ["TO_EMAIL"]
 
     msg = EmailMessage()
-    msg["Subject"] = build_subject()
+    msg["Subject"] = "Oman Tenders | One-Run Diagnostic (All Reference Codes)"
     msg["From"] = gmail_user
     msg["To"] = to_email
-    msg.set_content(build_plain_text(sections_new))
-    msg.add_alternative(build_html(sections_new), subtype="html")
+    msg.set_content(build_plain_text(sections))
+    msg.add_alternative(build_html(sections), subtype="html")
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
         smtp.login(gmail_user, app_password)
@@ -182,30 +120,15 @@ def send_email(sections_new):
 
 
 def main():
-    seen = load_seen()
-    sections_new = {}
-    changed = False
-
+    sections = {}
     for section, url in SOURCES.items():
         try:
-            found = fetch_section_matches(section, url)
+            sections[section] = fetch_section_refs(section, url)
         except Exception as exc:
             print(f"[{section}] FAILED: {exc}")
-            found = []
+            sections[section] = []
 
-        seen_set = set(seen.get(section, []))
-        new_items = [item for item in found if item["ref"] not in seen_set]
-        sections_new[section] = new_items
-
-        if new_items:
-            seen[section] = list(dict.fromkeys(
-                seen.get(section, []) + [i["ref"] for i in new_items]
-            ))
-            changed = True
-
-    send_email(sections_new)
-    if changed:
-        save_seen(seen)
+    send_email(sections)
 
 
 if __name__ == "__main__":
