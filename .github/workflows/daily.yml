@@ -1,0 +1,39 @@
+name: Daily Oman Tender Tracker
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # 04:00 UTC = 08:00 AM Asia/Muscat (+04)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-tenders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests beautifulsoup4
+
+      - name: Run tender check
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          TO_EMAIL: ${{ secrets.TO_EMAIL }}
+        run: python check_tenders.py
+
+      - name: Save seen tenders
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen_tenders.json
+          git diff --staged --quiet || git commit -m "Update seen tenders"
+          git push
